@@ -15,7 +15,9 @@ if (-not (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction Silen
     $nextPoll = $timer.ElapsedMilliseconds + $pollIntervalMs
     $request = [System.Net.WebRequest]::Create("http://127.0.0.1:$port/")
     $request.Proxy = $null
-    $request.Timeout = [Math]::Max(1L, $timeoutMs - $timer.ElapsedMilliseconds)
+    $remainingMs = $timeoutMs - $timer.ElapsedMilliseconds
+    if ($remainingMs -le 0) { break }
+    $request.Timeout = [Math]::Min([long]$pollIntervalMs, $remainingMs)
     try {
       $response = $request.GetResponse()
       $response.Close()
