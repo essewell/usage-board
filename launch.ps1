@@ -2,11 +2,34 @@
 # For fullscreen, add "--kiosk" and set --window-size to $($s.Bounds.Width),$($s.Bounds.Height).
 Add-Type -AssemblyName System.Windows.Forms
 $port = if ($env:PORT) { $env:PORT } else { 7777 }
+$startupTimeoutSeconds = 10
+$pollIntervalMs = 250
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 
 if (-not (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue)) {
   Start-Process node -ArgumentList "`"$here\usage-board.mjs`"" -WorkingDirectory $here -WindowStyle Hidden
-  Start-Sleep -Seconds 1
+  $timer = [System.Diagnostics.Stopwatch]::StartNew()
+  $timeoutMs = $startupTimeoutSeconds * 1000
+  $response = $null
+  while ($timer.ElapsedMilliseconds -lt $timeoutMs) {
+    $nextPoll = $timer.ElapsedMilliseconds + $pollIntervalMs
+    $request = [System.Net.WebRequest]::Create("http://127.0.0.1:$port/")
+    $request.Proxy = $null
+    $request.Timeout = [Math]::Max(1L, $timeoutMs - $timer.ElapsedMilliseconds)
+    try {
+      $response = $request.GetResponse()
+      $response.Close()
+      break
+    } catch [System.Net.WebException] {
+      if ($_.Exception.Response) { $_.Exception.Response.Close() }
+    }
+    $delay = [Math]::Min($nextPoll, [long]$timeoutMs) - $timer.ElapsedMilliseconds
+    if ($delay -gt 0) { Start-Sleep -Milliseconds $delay }
+  }
+  if (-not $response) {
+    Write-Error 'The board did not start. Run node usage-board.mjs in a terminal to see why.'
+    exit 1
+  }
 }
 
 # Falls back to the primary screen when the external one is unplugged.
