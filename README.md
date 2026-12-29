@@ -17,6 +17,7 @@ If a refresh fails, the card keeps its last good numbers, dims them and shows `s
 | Claude | `~/.claude/.credentials.json` -> Anthropic's undocumented OAuth usage endpoint (5h and weekly) |
 | Codex | Newest rate-limit line in `~/.codex/sessions/**/*.jsonl` (read locally, no network) |
 | Kimi | `~/.kimi/credentials/kimi-code.json` -> `api.kimi.com/coding/v1/usages` (response shape unverified) |
+| OpenCode Go | Connect OpenCode Go in OpenCode with your Go subscription key. The board reads `"opencode-go".key` from `~/.local/share/opencode/auth.json` and fetches 5-hour, weekly and monthly usage and reset times from `opencode.ai/inference/go/v1/usage`. |
 | OpenRouter | `OPENROUTER_API_KEY` env var, or a `.env` file next to the script. Spend today/week/month and balance |
 
 Notes:
