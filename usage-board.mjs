@@ -88,6 +88,39 @@ async function kimi() {
   return { bars };
 }
 
+function goKey(auth) {
+  const key = auth?.['opencode-go']?.key;
+  if (typeof key !== 'string' || !key.trim()) throw new Error('missing OpenCode Go key - connect OpenCode Go in OpenCode');
+  return key.trim();
+}
+
+function goUsage(data) {
+  const bars = [['rolling', '5h'], ['weekly', 'week'], ['monthly', 'month']].map(([name, label]) => {
+    const limit = data?.usage?.[name];
+    if (!limit || !Number.isFinite(limit.percent) || limit.percent < 0 || limit.percent > 100 ||
+        !['ok', 'rate-limited'].includes(limit.status) || !Number.isFinite(Date.parse(limit.resetsAt))) {
+      throw new Error('missing or invalid ' + name + ' limit');
+    }
+    return { label, pct: limit.percent, resets: Date.parse(limit.resetsAt), limited: limit.status === 'rate-limited' };
+  });
+  return { bars };
+}
+
+async function opencodeGo() {
+  let auth;
+  try { auth = readJson(path.join(H, '.local/share/opencode/auth.json')); }
+  catch { throw new Error('cannot read OpenCode auth.json - check OpenCode Go login'); }
+  const key = goKey(auth);
+  const r = await fetch('https://opencode.ai/inference/go/v1/usage', {
+    headers: { Authorization: 'Bearer ' + key }, signal: AbortSignal.timeout(8000),
+  }).catch(() => null);
+  if (!r) throw new Error('OpenCode Go request failed');
+  if (r.status === 401) throw new Error('key rejected or expired');
+  if (r.status === 403) throw new Error('no Go subscription');
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  return goUsage(await r.json().catch(() => null));
+}
+
 async function openrouter() {
   let key = process.env.OPENROUTER_API_KEY;
   if (!key) {
@@ -101,7 +134,7 @@ async function openrouter() {
   return { spend: { today: k.usage_daily, week: k.usage_weekly, month: k.usage_monthly, total: k.usage }, balance };
 }
 
-const sources = { Claude: claude, Codex: codex, Kimi: kimi, OpenRouter: openrouter };
+const sources = { Claude: claude, Codex: codex, Kimi: kimi, 'OpenCode Go': opencodeGo, OpenRouter: openrouter };
 const cache = {};
 const lastGood = {};
 // A failed refresh keeps the last good reading, flagged stale, so the screen never shows a bare error where numbers used to be.
@@ -140,6 +173,8 @@ main{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-rows:m
 .card{background:var(--glass);border:1px solid var(--edge);border-radius:.9rem;padding:.8em 1em;display:flex;flex-direction:column;gap:.5em;overflow:hidden;
   backdrop-filter:blur(22px) saturate(150%);-webkit-backdrop-filter:blur(22px) saturate(150%);
   box-shadow:0 .5em 1.6em rgba(0,0,0,.35),inset 0 1px 0 rgba(255,255,255,.2)}
+main:has(.card:nth-child(5)){font-size:.68rem}
+@media (max-aspect-ratio:1/1){main:has(.card:nth-child(5)){font-size:.95rem}}
 .body{flex:1;min-height:0;display:flex;flex-direction:column;justify-content:safe center;gap:.5em}
 h2{margin:0;font:600 .95em var(--ui);letter-spacing:.06em;text-transform:uppercase;display:flex;align-items:center;gap:.55em}
 h2::before{content:"";width:.5em;height:.5em;border-radius:50%;background:var(--accent)}
@@ -181,6 +216,7 @@ function card(s){
   const c=el('section','card'),h=el('h2',0,s.name),body=el('div','body');
   if(s.plan||s.stale){const sm=el('small',s.stale?'warn':0,[s.plan,s.stale&&'stale '+ago(s.at)].filter(Boolean).join(' · '));
     if(s.stale)sm.title=s.stale;h.append(sm)}
+  if(s.stale&&s.name==='OpenCode Go')h.lastChild.textContent='stale · '+s.stale;
   c.append(h,body);
   if(s.error){c.classList.add('bad');const[head,hint]=s.error.split(' - '),m=el('div','msg');
     m.append(el('b',0,head));if(hint)m.append(el('code',0,hint.replace(/\\x60/g,'')));body.append(m);return c}
@@ -188,7 +224,8 @@ function card(s){
   const dense=(s.bars||[]).length>2;if(dense)c.classList.add('dense');
   for(const b of s.bars||[]){
     const n=Math.round(Number(b.pct))||0,r=el('div','row'),t=el('div','top');
-    t.append(el('span','lbl',dense&&b.resets?b.label+' · '+eta(b.resets):b.label),el('span','pct',n+'%'));
+    const label=b.label+(b.limited?' · rate-limited':'');
+    t.append(el('span','lbl',dense&&b.resets?label+' · '+eta(b.resets):label),el('span','pct',n+'%'));
     const tr=el('div','track'),f=el('div','fill');
     tr.setAttribute('role','progressbar');tr.setAttribute('aria-label',s.name+' '+b.label);
     tr.setAttribute('aria-valuenow',n);tr.setAttribute('aria-valuemin',0);tr.setAttribute('aria-valuemax',100);
@@ -211,6 +248,15 @@ if (process.argv.includes('--check')) {
   assert.equal(winLabel(300), '5h');
   assert.equal(winLabel(10080), '7d');
   assert.equal(winLabel(45), '45m');
+  const limit = { status: 'ok', percent: 30, resetsAt: '2026-11-21T15:00:00.000Z' };
+  const usage = { rolling: limit, weekly: { ...limit, status: 'rate-limited', percent: 100 }, monthly: { ...limit, percent: 50 } };
+  const { bars } = goUsage({ usage });
+  assert.deepEqual(bars.map(b => b.pct), [30, 100, 50]);
+  assert.equal(bars[0].label, '5h');
+  assert.equal(bars[0].resets, Date.parse(limit.resetsAt));
+  assert.equal(bars[1].limited, true);
+  assert.throws(() => goUsage({ usage: { ...usage, weekly: undefined } }), /weekly limit/);
+  assert.throws(() => goKey({}), /missing OpenCode Go key/);
   // a failing refresh must keep the last good reading, flagged stale, instead of replacing it with a bare error
   let fail = false;
   sources.T = async () => { if (fail) throw new Error('boom'); return { bars: [] }; };
